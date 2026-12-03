@@ -1,30 +1,37 @@
 
 import { NextResponse } from "next/server";
 
+export const runtime = "nodejs";
+
 export async function POST(request: Request) {
   try {
+    const body = await request.json();
+
     const {
       user_name,
       user_email,
       phone,
       project_type,
       message,
-    } = await request.json();
+    } = body;
 
-    // Validate required fields
-    if (!user_name?.trim() || !phone?.trim()) {
+    if (
+      typeof user_name !== "string" ||
+      !user_name.trim() ||
+      typeof phone !== "string" ||
+      !phone.trim()
+    ) {
       return NextResponse.json(
         { success: false, message: "Name and phone are required" },
         { status: 400 }
       );
     }
 
-    // Secure credentials
     const enterpriseId = process.env.TELECRM_ENTERPRISE_ID;
     const token = process.env.TELECRM_API_TOKEN;
 
     if (!enterpriseId || !token) {
-      console.error("TeleCRM credentials missing");
+      console.error("TeleCRM environment variables are missing");
 
       return NextResponse.json(
         { success: false, message: "TeleCRM configuration missing" },
@@ -32,7 +39,6 @@ export async function POST(request: Request) {
       );
     }
 
-    // Format Indian phone number
     let formattedPhone = phone.replace(/\D/g, "");
 
     if (formattedPhone.length === 10) {
@@ -44,105 +50,103 @@ export async function POST(request: Request) {
       formattedPhone = "91" + formattedPhone.slice(1);
     }
 
-    if (
-      formattedPhone.length < 11 ||
-      formattedPhone.length > 15
-    ) {
+    if (formattedPhone.length < 11 || formattedPhone.length > 15) {
       return NextResponse.json(
         { success: false, message: "Invalid phone number" },
         { status: 400 }
       );
     }
 
-    // Prepare TeleCRM fields
+    // Start with standard TeleCRM fields only.
     const fields: Record<string, string> = {
       name: user_name.trim(),
       phone: formattedPhone,
-      lead_source: "Website",
     };
 
-    if (user_email?.trim()) {
+    if (
+      typeof user_email === "string" &&
+      user_email.trim()
+    ) {
       fields.email = user_email.trim();
     }
 
-    // These must match your TeleCRM custom field API names
-    if (project_type?.trim()) {
-      fields.project_type = project_type.trim();
-    }
+    const apiUrl =
+      `https://next-api.telecrm.in/enterprise/` +
+      `${encodeURIComponent(enterpriseId)}/autoupdatelead`;
 
-    if (message?.trim()) {
-      fields.message = message.trim();
-    }
-
-    // Submit lead to TeleCRM
-    const response = await fetch(
-      `https://next-api.telecrm.in/enterprise/${encodeURIComponent(
-        enterpriseId
-      )}/autoupdatelead`,
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ fields }),
-        cache: "no-store",
-      }
-    );
+    const response = await fetch(apiUrl, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ fields }),
+      cache: "no-store",
+      signal: AbortSignal.timeout(15000),
+    });
 
     const responseText = await response.text();
 
-    // Async API returns plain-text errors for non-2xx responses
-    if (!response.ok) {
-      console.error(
-        "TeleCRM HTTP error:",
-        response.status,
-        responseText
-      );
+    console.log("TeleCRM HTTP status:", response.status);
+    console.log("TeleCRM response:", responseText);
 
+    if (!response.ok) {
       return NextResponse.json(
         {
           success: false,
-          message: "TeleCRM rejected the request",
+          message: "TeleCRM API rejected the request",
+          telecrmStatus: response.status,
+          telecrmResponse: responseText,
         },
         { status: 502 }
       );
     }
 
-    let result;
+    let result: {
+      status?: string;
+      errorMessage?: string;
+      modifiedLeadIds?: string[];
+    };
 
     try {
       result = JSON.parse(responseText);
     } catch {
-      console.error("Invalid TeleCRM response:", responseText);
-
       return NextResponse.json(
         {
           success: false,
-          message: "Invalid response from TeleCRM",
+          message: "Invalid JSON response from TeleCRM",
+          telecrmResponse: responseText,
         },
         { status: 502 }
       );
     }
 
-    if (!["Created", "Updated"].includes(result.status)) {
-      console.error("TeleCRM API error:", result);
-
+    if (result.status === "Error") {
       return NextResponse.json(
         {
           success: false,
-          message:
-            result.errorMessage ||
-            "TeleCRM lead submission failed",
+          message: result.errorMessage || "TeleCRM lead submission failed",
+          telecrmResponse: result,
         },
         { status: 502 }
       );
     }
 
-    console.log("TeleCRM lead submitted:", {
-      status: result.status,
-      leadId: result.modifiedLeadIds?.[0],
-    });
+    if (
+      result.status !== "Created" &&
+      result.status !== "Updated"
+    ) {
+      return NextResponse.json(
+        {
+          success: false,
+          message: "Unexpected TeleCRM response",
+          telecrmResponse: result,
+        },
+        { status: 502 }
+      );
+    }
+
+    console.log("TeleCRM lead successfully submitted");
 
     return NextResponse.json({
       success: true,
@@ -157,7 +161,10 @@ export async function POST(request: Request) {
     return NextResponse.json(
       {
         success: false,
-        message: "Internal server error",
+        message:
+          error instanceof Error && error.name === "TimeoutError"
+            ? "TeleCRM request timed out"
+            : "Internal server error",
       },
       { status: 500 }
     );
