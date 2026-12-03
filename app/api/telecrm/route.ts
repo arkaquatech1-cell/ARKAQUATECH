@@ -15,6 +15,7 @@ export async function POST(request: Request) {
       message,
     } = body;
 
+    // Validate required fields
     if (
       typeof user_name !== "string" ||
       !user_name.trim() ||
@@ -27,6 +28,7 @@ export async function POST(request: Request) {
       );
     }
 
+    // TeleCRM configuration
     const enterpriseId = process.env.TELECRM_ENTERPRISE_ID;
     const token = process.env.TELECRM_API_TOKEN;
 
@@ -39,6 +41,7 @@ export async function POST(request: Request) {
       );
     }
 
+    // Format phone number
     let formattedPhone = phone.replace(/\D/g, "");
 
     if (formattedPhone.length === 10) {
@@ -50,24 +53,32 @@ export async function POST(request: Request) {
       formattedPhone = "91" + formattedPhone.slice(1);
     }
 
-    if (formattedPhone.length < 11 || formattedPhone.length > 15) {
+    if (
+      formattedPhone.length < 11 ||
+      formattedPhone.length > 15
+    ) {
       return NextResponse.json(
         { success: false, message: "Invalid phone number" },
         { status: 400 }
       );
     }
 
-    // Start with standard TeleCRM fields only.
+    // Prepare TeleCRM fields
     const fields: Record<string, string> = {
       name: user_name.trim(),
       phone: formattedPhone,
     };
 
-    if (
-      typeof user_email === "string" &&
-      user_email.trim()
-    ) {
+    if (typeof user_email === "string" && user_email.trim()) {
       fields.email = user_email.trim();
+    }
+
+    if (typeof project_type === "string" && project_type.trim()) {
+      fields.project_type = project_type.trim();
+    }
+
+    if (typeof message === "string" && message.trim()) {
+      fields.message = message.trim();
     }
 
     const apiUrl =
@@ -79,17 +90,19 @@ export async function POST(request: Request) {
       headers: {
         Authorization: `Bearer ${token}`,
         "Content-Type": "application/json",
+        Accept: "application/json, text/plain",
       },
       body: JSON.stringify({ fields }),
       cache: "no-store",
       signal: AbortSignal.timeout(15000),
     });
 
-    const responseText = await response.text();
+    const responseText = (await response.text()).trim();
 
     console.log("TeleCRM HTTP status:", response.status);
     console.log("TeleCRM response:", responseText);
 
+    // Handle HTTP errors
     if (!response.ok) {
       return NextResponse.json(
         {
@@ -102,6 +115,18 @@ export async function POST(request: Request) {
       );
     }
 
+    // Handle plain text response
+    if (responseText.toUpperCase() === "OK") {
+      console.log("TeleCRM returned OK");
+
+      return NextResponse.json({
+        success: true,
+        message: "TeleCRM returned OK",
+        telecrmResponse: "OK",
+      });
+    }
+
+    // Handle JSON response
     let result: {
       status?: string;
       errorMessage?: string;
@@ -111,10 +136,12 @@ export async function POST(request: Request) {
     try {
       result = JSON.parse(responseText);
     } catch {
+      console.error("Unexpected TeleCRM response:", responseText);
+
       return NextResponse.json(
         {
           success: false,
-          message: "Invalid JSON response from TeleCRM",
+          message: "Unexpected response from TeleCRM",
           telecrmResponse: responseText,
         },
         { status: 502 }
@@ -125,7 +152,9 @@ export async function POST(request: Request) {
       return NextResponse.json(
         {
           success: false,
-          message: result.errorMessage || "TeleCRM lead submission failed",
+          message:
+            result.errorMessage ||
+            "TeleCRM lead submission failed",
           telecrmResponse: result,
         },
         { status: 502 }
@@ -158,15 +187,19 @@ export async function POST(request: Request) {
   } catch (error) {
     console.error("TeleCRM integration error:", error);
 
+    const isTimeout =
+      error instanceof Error &&
+      (error.name === "TimeoutError" ||
+        error.name === "AbortError");
+
     return NextResponse.json(
       {
         success: false,
-        message:
-          error instanceof Error && error.name === "TimeoutError"
-            ? "TeleCRM request timed out"
-            : "Internal server error",
+        message: isTimeout
+          ? "TeleCRM request timed out"
+          : "Internal server error",
       },
-      { status: 500 }
+      { status: isTimeout ? 504 : 500 }
     );
   }
 }
