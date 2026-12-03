@@ -26,55 +26,88 @@ export default function ContactClient() {
      EMAILJS FORM
   ========================================================= */
 
-  const sendEmail = async (
+
+const sendEmail = async (
   e: React.FormEvent<HTMLFormElement>
 ) => {
   e.preventDefault();
 
   if (!form.current || isSending) return;
 
-  try {
-    setIsSending(true);
+  setIsSending(true);
 
+  try {
     const formData = new FormData(form.current);
 
     const data = {
-      user_name: formData.get("user_name"),
-      user_email: formData.get("user_email"),
-      phone: formData.get("phone"),
-      project_type: formData.get("project_type"),
-      message: formData.get("message"),
+      user_name: String(formData.get("user_name") || "").trim(),
+      user_email: String(formData.get("user_email") || "").trim(),
+      phone: String(formData.get("phone") || "").trim(),
+      project_type: String(formData.get("project_type") || ""),
+      message: String(formData.get("message") || "").trim(),
     };
 
-    const response = await fetch("/api/contact", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(data),
-    });
+    // Submit to Email API and TeleCRM independently
+    const [emailResult, crmResult] = await Promise.allSettled([
+      fetch("/api/contact", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(data),
+      }).then(async (res) => {
+        const result = await res.json();
+        if (!res.ok || !result.success) {
+          throw new Error(result.message || "Email failed");
+        }
+        return result;
+      }),
 
-    const result = await response.json();
+      fetch("/api/telecrm", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(data),
+      }).then(async (res) => {
+        const result = await res.json();
+        if (!res.ok || !result.success) {
+          throw new Error(result.message || "TeleCRM failed");
+        }
+        return result;
+      }),
+    ]);
 
-    if (!response.ok || !result.success) {
-      throw new Error(
-        result.message || "Failed to send enquiry"
-      );
+    const emailSuccess = emailResult.status === "fulfilled";
+    const crmSuccess = crmResult.status === "fulfilled";
+
+    if (emailSuccess && crmSuccess) {
+      alert("Enquiry submitted successfully! Our team will contact you.");
+      form.current?.reset();
+    } else if (emailSuccess && !crmSuccess) {
+      console.error("TeleCRM submission failed:", crmResult);
+      alert("Email sent successfully, but CRM submission failed. Please contact the administrator.");
+      form.current?.reset();
+    } else if (!emailSuccess && crmSuccess) {
+      console.error("Email submission failed:", emailResult);
+      alert("Your enquiry was saved in TeleCRM, but email notification failed.");
+      form.current?.reset();
+    } else {
+      console.error("Email and CRM submission failed:", {
+        emailResult,
+        crmResult,
+      });
+      alert("Unable to submit your enquiry. Please try again.");
     }
 
-    alert("Message Sent Successfully!");
-
-    form.current.reset();
   } catch (error) {
     console.error("Contact form error:", error);
-
-    alert(
-      "Failed to send your message. Please try again."
-    );
+    alert("Something went wrong. Please try again.");
   } finally {
     setIsSending(false);
   }
 };
+
   return (
   <main className="relative min-h-screen overflow-hidden bg-[#F7FAFC]">
     {/* BACKGROUND */}
